@@ -153,6 +153,34 @@ func TestMigrateLeavesTheVersionUnchangedWhenAVersionFails(t *testing.T) {
 	}
 }
 
+// Foreign keys are disabled while migrations rebuild tables, so every version
+// must explicitly validate the resulting data before it commits.
+func TestMigrateRollsBackAVersionThatBreaksForeignKeys(t *testing.T) {
+	db := openRaw(t, filepath.Join(t.TempDir(), "bad-foreign-key.db"))
+	ctx := context.Background()
+	if err := migrate(ctx, db, schemaVersions); err != nil {
+		t.Fatal(err)
+	}
+
+	broken := append(append([]string{}, schemaVersions...), `
+INSERT INTO participants(id,room_id,name,token_hash,joined_at)
+VALUES('p','missing-room','alice',x'00',0)`)
+	err := migrate(ctx, db, broken)
+	if err == nil || !strings.Contains(err.Error(), "violates foreign key") {
+		t.Fatalf("err = %v, want a foreign-key violation", err)
+	}
+	if got := schemaVersion(t, db); got != len(schemaVersions) {
+		t.Fatalf("schema version = %d; invalid version must not be recorded", got)
+	}
+	var participants int
+	if err := db.QueryRow(`SELECT count(*) FROM participants`).Scan(&participants); err != nil {
+		t.Fatal(err)
+	}
+	if participants != 0 {
+		t.Fatalf("invalid version left %d participant rows behind", participants)
+	}
+}
+
 // Downgrading a relay must fail loudly rather than run against a layout it does
 // not understand.
 func TestMigrateRefusesADatabaseFromANewerBuild(t *testing.T) {

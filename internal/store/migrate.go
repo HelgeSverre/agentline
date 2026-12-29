@@ -100,13 +100,6 @@ func migrate(ctx context.Context, db *sql.DB, versions []string) error {
 			return err
 		}
 	}
-
-	// A rebuilt table leaves the old pages behind; reclaim them once, after the
-	// last migration, rather than inside a transaction where VACUUM is illegal.
-	if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
-		restoreForeignKeys(ctx, conn)
-		return fmt.Errorf("vacuum after migration: %w", err)
-	}
 	return restoreForeignKeys(ctx, conn)
 }
 
@@ -135,6 +128,19 @@ func applyVersion(ctx context.Context, conn *sql.Conn, version int, statements s
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, statements); err != nil {
 		return fmt.Errorf("apply schema version %d: %w", version, err)
+	}
+	// Foreign-key enforcement is disabled so migrations can rebuild referenced
+	// tables, but enabling it again does not retroactively check copied rows.
+	// Validate before recording the version so a bad copy rolls back cleanly.
+	var table, parent string
+	var rowID sql.NullInt64
+	var foreignKey int
+	err = tx.QueryRowContext(ctx, `PRAGMA foreign_key_check`).Scan(&table, &rowID, &parent, &foreignKey)
+	if err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("check foreign keys after schema version %d: %w", version, err)
+	}
+	if err == nil {
+		return fmt.Errorf("schema version %d violates foreign key %d in table %q referencing %q (rowid %v)", version, foreignKey, table, parent, rowID)
 	}
 	// PRAGMA takes no bind parameters, so the version is formatted in. It is an
 	// int from a loop bound, never input.
