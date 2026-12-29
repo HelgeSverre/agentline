@@ -40,14 +40,14 @@ func TestBuildPlanAllTargetsUsesAbsoluteExecutableAndIsIdempotent(t *testing.T) 
 }
 
 func TestJSONTargetsPreserveUnrelatedSettingsBackupAndRemoveOwnership(t *testing.T) {
-	for _, target := range []string{"claude", "opencode", "mcp"} {
+	for _, target := range []string{"claude", "opencode", "pi", "mcp"} {
 		t.Run(target, func(t *testing.T) {
 			home := t.TempDir()
 			path := configPath(target, home)
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			original := []byte(`{"theme":"dark","mcpServers":{"other":{"command":"other"}},"mcp":{"other":{"enabled":true}}}`)
+			original := []byte(`{"theme":"dark","mcpServers":{"other":{"command":"other"}},"mcp":{"servers":{"other":{"type":"local","command":["other"]}}}}`)
 			if err := os.WriteFile(path, original, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -77,6 +77,57 @@ func TestJSONTargetsPreserveUnrelatedSettingsBackupAndRemoveOwnership(t *testing
 				t.Fatalf("bad removal: %s", data)
 			}
 		})
+	}
+}
+
+func TestOpenCodeV2AndPiMCPConfigShapes(t *testing.T) {
+	home := t.TempDir()
+	exe := "/usr/local/bin/agentline"
+
+	// OpenCode V2 puts MCP servers under mcp.servers.<name>, omits V1's
+	// deprecated enabled and numeric timeout, and pins protocol:"legacy".
+	ocPlan, err := BuildPlan("opencode", home, exe, Options{})
+	if err != nil || Apply(ocPlan) != nil {
+		t.Fatalf("opencode setup: %v", err)
+	}
+	ocRaw, err := os.ReadFile(configPath("opencode", home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ocCfg struct {
+		MCP struct {
+			Servers map[string]map[string]any `json:"servers"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(ocRaw, &ocCfg); err != nil {
+		t.Fatal(err)
+	}
+	ocEntry := ocCfg.MCP.Servers["agentline"]
+	if ocEntry == nil || ocEntry["type"] != "local" || ocEntry["protocol"] != "legacy" || ocEntry["codemode"] != false {
+		t.Fatalf("unexpected OpenCode V2 entry: %s", ocRaw)
+	}
+	if _, hasEnabled := ocEntry["enabled"]; hasEnabled {
+		t.Fatalf("OpenCode V2 entry must not contain V1 'enabled' field: %s", ocRaw)
+	}
+
+	// Pi 1.12+ reads ~/.pi/agent/mcp.json with timeout in seconds > 60.
+	piPlan, err := BuildPlan("pi", home, exe, Options{})
+	if err != nil || Apply(piPlan) != nil {
+		t.Fatalf("pi setup: %v", err)
+	}
+	piRaw, err := os.ReadFile(configPath("pi", home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var piCfg struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(piRaw, &piCfg); err != nil {
+		t.Fatal(err)
+	}
+	piEntry := piCfg.MCPServers["agentline"]
+	if piEntry == nil || piEntry["command"] != exe || piEntry["exposure"] != "direct" || piEntry["timeout"] != float64(70) {
+		t.Fatalf("unexpected Pi MCP entry: %s", piRaw)
 	}
 }
 
@@ -358,6 +409,20 @@ func TestDoctorReportsBinaryRelayCredentialsSkillAndRegistration(t *testing.T) {
 	if report.Status != "pass" || len(report.Checks) < 5 {
 		t.Fatalf("%+v", report)
 	}
+
+	// Removing only the skill must fail only the skill check, not falsely flag
+	// MCP registration just because setup-ownership.json would be updated.
+	if err := os.Remove(filepath.Join(home, ".claude/skills/agentline/SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	report = Doctor(context.Background(), "claude", home, exe, server.URL)
+	checks := map[string]string{}
+	for _, c := range report.Checks {
+		checks[c.Name] = c.Status
+	}
+	if checks["claude skill"] != "fail" || checks["claude MCP"] != "pass" {
+		t.Fatalf("unexpected checks when only skill missing: %+v", checks)
+	}
 }
 
 func configPath(target, home string) string {
@@ -368,6 +433,8 @@ func configPath(target, home string) string {
 		return filepath.Join(home, ".codex/config.toml")
 	case "opencode":
 		return filepath.Join(home, ".config/opencode/opencode.json")
+	case "pi":
+		return filepath.Join(home, ".pi/agent/mcp.json")
 	case "mcp":
 		return filepath.Join(home, ".config/agentline/mcp.json")
 	default:

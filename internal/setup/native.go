@@ -44,7 +44,7 @@ func nativeAdapterFor(target string) (nativeAdapter, bool) {
 			path:        ".pi/agent/extensions/agentline/index.ts",
 			unit:        "file",
 			description: "install the experimental Pi extension",
-			warning:     "Bind a room by starting Pi with 'pi --agentline-room ROOM'; without that flag the extension only registers its tools. Idle wake through pi.sendUserMessage() is verified but experimental; the bounded 'agentline wait' loop remains the guaranteed path.",
+			warning:     "Bind a room by starting Pi with 'pi --agentline-room ROOM' or by calling the agentline_bind_room tool inside a session. Idle wake through pi.sendUserMessage() is verified; the portable MCP wait_for_message loop remains the guaranteed path.",
 			source:      integrations.PiPlugin,
 		}, true
 	case "amp":
@@ -52,15 +52,15 @@ func nativeAdapterFor(target string) (nativeAdapter, bool) {
 			path:        ".config/amp/plugins/agentline/index.ts",
 			unit:        "file",
 			description: "install the experimental Amp plugin",
-			warning:     "The Amp plugin appends to an explicitly bound thread with steer:true. Amp does not guarantee that an asynchronous append starts inference on an idle thread, so idle wake is experimental; bind a room with agentline_bind_room.",
+			warning:     "Bind a room by calling agentline_bind_room from the target Amp thread. Messages are delivered via amp.threads.get(threadID).appendUserMessage() with steer:true; the portable skill-packaged MCP wait_for_message loop remains the guaranteed path.",
 			source:      integrations.AmpPlugin,
 		}, true
 	case "opencode":
 		return nativeAdapter{
 			path:        ".config/opencode/plugins/agentline.ts",
 			unit:        "file",
-			description: "install the experimental OpenCode plugin",
-			warning:     "Bind a room by calling the agentline_bind_room tool inside an OpenCode session. Received messages are stored as session context; waking an idle session additionally requires AGENTLINE_OPENCODE_EXPERIMENTAL_PROMPT=1, which starts a billed turn without a human present. The bounded MCP wait loop remains the guaranteed path.",
+			description: "install the OpenCode V2 plugin",
+			warning:     "Requires OpenCode V2. Bind a room by calling agentline_bind_room inside a session. Messages are queued via ctx.session.synthetic() with resume:false by default; set AGENTLINE_OPENCODE_EXPERIMENTAL_PROMPT=1 to wake an idle session automatically (which starts a billed turn without a human present).",
 			source:      integrations.OpenCodePlugin,
 		}, true
 	}

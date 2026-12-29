@@ -186,9 +186,10 @@ func editJSON(target string, before []byte, executable string, remove bool) ([]b
 	return editJSONEntry(target, key, "agentline", jsonEntry(target, executable), before, remove)
 }
 
-// editJSONEntry adds or removes one named entry under a top-level object key,
-// preserving every sibling entry and any unrelated configuration.
-func editJSONEntry(target, key, name string, want map[string]any, before []byte, remove bool) ([]byte, error) {
+// editJSONEntry adds or removes one named entry under a top-level or dotted
+// object key path (e.g. "mcpServers" or "mcp.servers"), preserving every
+// sibling entry and any unrelated configuration.
+func editJSONEntry(target, keyPath, name string, want map[string]any, before []byte, remove bool) ([]byte, error) {
 	if remove && len(bytes.TrimSpace(before)) == 0 {
 		return nil, nil
 	}
@@ -204,10 +205,30 @@ func editJSONEntry(target, key, name string, want map[string]any, before []byte,
 			return nil, fmt.Errorf("decode %s config: trailing data", target)
 		}
 	}
-	m, ok := root[key].(map[string]any)
+	parts := strings.Split(keyPath, ".")
+	parent := root
+	for i, part := range parts[:len(parts)-1] {
+		next, ok := parent[part].(map[string]any)
+		if !ok {
+			if parent[part] != nil {
+				return nil, fmt.Errorf("%s config %q must be an object", target, strings.Join(parts[:i+1], "."))
+			}
+			if remove {
+				return before, nil
+			}
+			next = map[string]any{}
+			parent[part] = next
+		}
+		parent = next
+	}
+	leaf := parts[len(parts)-1]
+	m, ok := parent[leaf].(map[string]any)
 	if !ok {
-		if root[key] != nil {
-			return nil, fmt.Errorf("%s config %q must be an object", target, key)
+		if parent[leaf] != nil {
+			return nil, fmt.Errorf("%s config %q must be an object", target, keyPath)
+		}
+		if remove {
+			return before, nil
 		}
 		m = map[string]any{}
 	}
@@ -217,13 +238,13 @@ func editJSONEntry(target, key, name string, want map[string]any, before []byte,
 		m[name] = want
 	}
 	if len(m) == 0 {
-		if _, existed := root[key]; !existed {
-			delete(root, key)
+		if _, existed := parent[leaf]; !existed {
+			delete(parent, leaf)
 		} else {
-			root[key] = m
+			parent[leaf] = m
 		}
 	} else {
-		root[key] = m
+		parent[leaf] = m
 	}
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
@@ -236,10 +257,30 @@ func editJSONEntry(target, key, name string, want map[string]any, before []byte,
 }
 
 func jsonEntry(target, executable string) map[string]any {
-	if target == "opencode" {
-		return map[string]any{"type": "local", "command": []any{executable, "mcp"}, "enabled": true, "timeout": json.Number("70000")}
+	switch target {
+	case "opencode":
+		// OpenCode V2 schema (mcp.servers.<name>): omit V1's deprecated enabled
+		// field and numeric timeout (V2 defaults execution timeout to 12h), and
+		// skip the 2026-07-28 server/discover probe with protocol:"legacy".
+		return map[string]any{
+			"type":     "local",
+			"command":  []any{executable, "mcp"},
+			"protocol": "legacy",
+			"codemode": false,
+		}
+	case "pi":
+		// Pi's built-in MCP client defaults per-request timeout to 60s, right on
+		// the edge of Agentline's 60s wait_for_message; 70s leaves safe margin.
+		return map[string]any{
+			"command":     executable,
+			"args":        []any{"mcp"},
+			"timeout":     json.Number("70"),
+			"exposure":    "direct",
+			"description": "Exchange messages with other coding agents",
+		}
+	default:
+		return map[string]any{"command": executable, "args": []any{"mcp"}}
 	}
-	return map[string]any{"command": executable, "args": []any{"mcp"}}
 }
 
 func editCodex(before []byte, executable string, remove bool) ([]byte, error) {
@@ -304,15 +345,6 @@ func editCodex(before []byte, executable string, remove bool) ([]byte, error) {
 	return []byte(text + block), nil
 }
 
-func hasCodexTable(text string) bool {
-	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(strings.TrimSuffix(line, "\r")) == "[mcp_servers.agentline]" {
-			return true
-		}
-	}
-	return false
-}
-
 func ampMCP(executable string) []byte {
 	b, _ := json.MarshalIndent(map[string]any{"agentline": map[string]any{"command": executable, "args": []string{"mcp"}, "includeTools": MCPTools}}, "", "  ")
 	return append(b, '\n')
@@ -346,7 +378,7 @@ func addOwnershipChanges(plan *Plan, target, home string, opts Options) error {
 		}
 		record, recorded := m.Artifacts[key]
 		if recorded {
-			if record.Path != spec.path || record.Unit != spec.unit || record.Digest != digest(current) {
+			if len(current) > 0 && (record.Path != spec.path || record.Unit != spec.unit || record.Digest != digest(current)) {
 				return fmt.Errorf("refusing to modify %s: Agentline-owned unit changed since setup", spec.path)
 			}
 		} else if len(current) > 0 && spec.unit != "file" && !artifactOwnedByAnother(m, spec, digest(current)) {
@@ -444,15 +476,22 @@ func ownedUnit(spec artifactSpec, content []byte) ([]byte, error) {
 	if err := decoder.Decode(&root); err != nil {
 		return nil, err
 	}
-	// A JSON unit is "json:KEY" for the default "agentline" entry, or
-	// "json:KEY:ENTRY" to own one specific sibling entry.
+	// A JSON unit is "json:KEY[.SUBKEY]" for the default "agentline" entry, or
+	// "json:KEY[.SUBKEY]:ENTRY" to own one specific sibling entry.
 	key := strings.TrimPrefix(spec.unit, "json:")
 	name := "agentline"
 	if k, n, ok := strings.Cut(key, ":"); ok {
 		key, name = k, n
 	}
-	entries, _ := root[key].(map[string]any)
-	entry, ok := entries[name]
+	current := root
+	for _, part := range strings.Split(key, ".") {
+		next, ok := current[part].(map[string]any)
+		if !ok {
+			return nil, nil
+		}
+		current = next
+	}
+	entry, ok := current[name]
 	if !ok {
 		return nil, nil
 	}
@@ -775,9 +814,12 @@ func Doctor(ctx context.Context, target, home, executable, relayURL string) Repo
 		skillNeeded := t != "mcp"
 		skillMissing, registrationMissing := false, false
 		for _, c := range p.Changes {
-			if strings.HasSuffix(c.Path, "SKILL.md") {
+			switch {
+			case strings.HasSuffix(c.Path, "setup-ownership.json"):
+				// Internal manifest bookkeeping is not a harness registration.
+			case strings.HasSuffix(c.Path, "SKILL.md"):
 				skillMissing = true
-			} else {
+			default:
 				registrationMissing = true
 			}
 		}
@@ -788,20 +830,18 @@ func Doctor(ctx context.Context, target, home, executable, relayURL string) Repo
 				add(t+" skill", "pass", "skill discovered")
 			}
 		}
-		if t != "pi" {
-			if registrationMissing {
-				label := "MCP registration"
-				if t == "mcp" {
-					label = "portable MCP snippet"
-				}
-				add(t+" MCP", "fail", label+" is missing or outdated")
-			} else {
-				message := "MCP registered"
-				if t == "mcp" {
-					message = "portable MCP snippet exists; manual registration is still required"
-				}
-				add(t+" MCP", "pass", message)
+		if registrationMissing {
+			label := "MCP registration"
+			if t == "mcp" {
+				label = "portable MCP snippet"
 			}
+			add(t+" MCP", "fail", label+" is missing or outdated")
+		} else {
+			message := "MCP registered"
+			if t == "mcp" {
+				message = "portable MCP snippet exists; manual registration is still required"
+			}
+			add(t+" MCP", "pass", message)
 		}
 		addNativeCheck(add, t, home, executable)
 	}
@@ -840,12 +880,5 @@ func addNativeCheck(add func(name, status, message string), target, home, execut
 }
 
 func configRoot(home string) string {
-	switch runtime.GOOS {
-	case "darwin":
-		return filepath.Join(home, "Library", "Application Support")
-	case "windows":
-		return filepath.Join(home, "AppData", "Roaming")
-	default:
-		return filepath.Join(home, ".config")
-	}
+	return filepath.Join(home, ".config")
 }

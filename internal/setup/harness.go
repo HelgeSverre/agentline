@@ -35,11 +35,12 @@ var harnesses = map[string]harness{
 	"opencode": {
 		skill:      ".agents/skills/agentline/SKILL.md",
 		config:     ".config/opencode/opencode.json",
-		configUnit: "json:mcp",
+		configUnit: "json:mcp.servers",
 	},
 	"pi": {
-		// Pi has no MCP client, so the skill drives its CLI directly.
-		skill: ".agents/skills/agentline/SKILL.md",
+		skill:      ".agents/skills/agentline/SKILL.md",
+		config:     ".pi/agent/mcp.json",
+		configUnit: "json:mcpServers",
 	},
 	"amp": {
 		skill:       ".config/agents/skills/agentline/SKILL.md",

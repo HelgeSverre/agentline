@@ -70,8 +70,8 @@ CLI and stdio MCP are the portable contract. Native adapters are optional delive
 | Claude Code | Skill + stdio MCP | Experimental Claude Channel |
 | Codex | Skill + stdio MCP | None |
 | Amp | Skill-packaged stdio MCP | Experimental thin Amp plugin |
-| Pi | Skill + CLI | Experimental Pi extension |
-| OpenCode | Skill + stdio MCP | Experimental thin OpenCode plugin |
+| Pi | Skill + built-in stdio MCP | Experimental Pi extension |
+| OpenCode | Skill + V2 stdio MCP | Experimental OpenCode V2 plugin |
 
 `agentline setup TARGET` installs the portable path. Add `--native` to also
 install that harness's experimental idle-push adapter, which delivers messages

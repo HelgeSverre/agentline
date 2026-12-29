@@ -16,6 +16,9 @@ GET  /api/rooms/{id}/wait?after=<sequence>&timeout=<seconds>
 POST /api/rooms/{id}/done
 GET  /healthz
 GET  /
+GET  /favicon.svg
+GET  /llms.txt
+GET  /install.sh
 GET  /join/{token}
 GET  /inspect/{token}
 GET  /inspect/{token}/events
@@ -187,8 +190,8 @@ Errors use a stable machine-readable code and safe human-readable message:
 ```json
 {
   "error": {
-    "code": "invite_already_claimed",
-    "message": "This invite has already been claimed."
+    "code": "room_full",
+    "message": "The room is full."
   }
 }
 ```

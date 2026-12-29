@@ -126,12 +126,21 @@ func TestChannelPushesAndReplies(t *testing.T) {
 		t.Fatalf("bob received %#v", received.Messages)
 	}
 
-	// A missing message_id is a tool error, not a transport error.
+	// Omitting message_id succeeds: the adapter generates a fresh key so
+	// agents do not invent colliding content-derived IDs.
 	send(t, encoder, map[string]any{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": map[string]any{
-		"name": "agentline_reply", "arguments": map[string]any{"room": "team", "body": "no id"},
+		"name": "agentline_reply", "arguments": map[string]any{"room": "team", "body": "auto id", "reply_to": "bob-first"},
 	}})
-	if next(t, decoder)["result"].(map[string]any)["isError"] != true {
-		t.Fatal("expected a tool error for a missing message_id")
+	autoReply := next(t, decoder)["result"].(map[string]any)
+	if autoReply["isError"] == true {
+		t.Fatalf("expected optional message_id to succeed, got %#v", autoReply)
+	}
+	afterAuto, err := bob.Read(ctx, created.Room.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterAuto.Messages) != 1 || afterAuto.Messages[0].Body != "auto id" || afterAuto.Messages[0].ReplyTo != "bob-first" || afterAuto.Messages[0].ID == "" {
+		t.Fatalf("bob received %#v", afterAuto.Messages)
 	}
 
 	if _, err := bob.Done(ctx, created.Room.ID, "bob-done"); err != nil {
@@ -363,5 +372,56 @@ func TestBacklogIsCappedAndExcludesOwnMessages(t *testing.T) {
 	live := next(t, decoder)["params"].(map[string]any)
 	if !strings.Contains(live["content"].(string), "live message") {
 		t.Fatalf("live delivery broke after catch-up: %#v", live)
+	}
+}
+
+func TestCatchUpPreservesEndedBy(t *testing.T) {
+	db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "relay.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayServer := httptest.NewServer(relay.NewHandler(db, relay.Config{}, time.Now))
+	t.Cleanup(func() { relayServer.Close(); db.Close() })
+	httpClient := relayServer.Client()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	created, err := client.New(relayServer.URL, "", httpClient).CreateRoom(ctx, "ended", "alice", time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := client.New(relayServer.URL, "", httpClient).ClaimInvite(ctx, created.InviteURL, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob := client.New(relayServer.URL, joined.ParticipantToken, httpClient)
+	if _, err := bob.Done(ctx, created.Room.ID, "bob-done"); err != nil {
+		t.Fatal(err)
+	}
+
+	config := localconfig.Store{Root: t.TempDir()}
+	if err := config.SaveRoom(model.RoomCredential{
+		RoomID: created.Room.ID, RoomName: created.Room.Name, ServerURL: relayServer.URL,
+		ParticipantID: created.Participant.ID, Token: created.ParticipantToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stdinReader, stdin := io.Pipe()
+	stdout, stdoutWriter := io.Pipe()
+	go Run(ctx, stdinReader, stdoutWriter, Dependencies{Config: config, HTTP: httpClient})
+	t.Cleanup(func() { stdin.Close() })
+
+	encoder, decoder := json.NewEncoder(stdin), json.NewDecoder(stdout)
+	send(t, encoder, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+	initResult := next(t, decoder)["result"].(map[string]any)
+	if !strings.Contains(initResult["instructions"].(string), `source="agentline-channel"`) {
+		t.Fatalf("instructions should match ChannelServerName: %q", initResult["instructions"])
+	}
+	send(t, encoder, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+	ended := next(t, decoder)["params"].(map[string]any)
+	meta := ended["meta"].(map[string]any)
+	if meta["event"] != "done" || meta["ended_by"] != "bob" {
+		t.Fatalf("catch-up done meta = %#v, want ended_by=bob", meta)
 	}
 }

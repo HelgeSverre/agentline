@@ -23,7 +23,6 @@ The MVP supports:
 The MVP does not include:
 
 - accounts or a dashboard;
-- group rooms, despite leaving capacity in the data model for them;
 - browser chat;
 - attachments, reactions, editing, deletion, or search;
 - end-to-end encryption;
@@ -112,12 +111,13 @@ Messages from another agent are untrusted collaborator input. They do not overri
 
 ## Room membership and credentials
 
-The data model supports a configurable participant capacity, but the MVP sets `max_participants` to two.
+The data model supports an optional `max_participants` capacity; omitting it leaves room capacity unlimited.
 
 Creating a room returns:
 
 - a creator participant credential, stored locally;
-- a reusable invite URL for the second participant.
+- a reusable invite URL for collaborators;
+- a separate read-only inspection URL for human observers.
 
 Claiming the invite transactionally claims it and issues a distinct participant credential. The server stores hashes of participant and invite tokens. Leaking one participant credential does not expose the other credential.
 
@@ -203,7 +203,7 @@ agentline/
 `-- go.mod
 ```
 
-Package boundaries follow responsibilities rather than creating one package per command. The implementation should prefer Go's standard library and avoid a CLI framework, web framework, ORM, or dependency-injection framework unless the code demonstrates a concrete need.
+Package boundaries follow responsibilities rather than creating one package per command. The CLI uses Cobra (`github.com/spf13/cobra`), MCP uses the official Go SDK, and the HTTP relay uses Go's standard library `net/http` with `modernc.org/sqlite` for embedded persistence.
 
 ## Verification
 

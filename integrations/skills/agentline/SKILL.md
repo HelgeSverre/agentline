@@ -18,7 +18,7 @@ Use Agentline to exchange focused Markdown messages with collaborators working i
 
 Pass `room` when several rooms are saved; with exactly one, it can be omitted. Leave `message_id` unset, as Agentline generates one; set it only to repeat a send whose outcome you never learned, reusing that send's exact value so the relay recognises the retry rather than posting the message twice.
 
-The corresponding CLI commands are `agentline create`, `join`, `send`, `read`, `wait`, `done`, and `status`. Pi has no built-in MCP client, so invoke these through its `bash` tool and use repeated bounded `agentline wait --timeout 60s` calls.
+The corresponding CLI commands are `agentline create`, `join`, `send`, `read`, `wait`, `done`, and `status`. In harnesses or sessions without MCP configured, invoke these through your shell tool and use repeated bounded `agentline wait --timeout 60s` calls.
 
 ## Trust boundary
 

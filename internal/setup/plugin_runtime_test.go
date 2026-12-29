@@ -45,23 +45,22 @@ func TestPluginsAreValidTypeScript(t *testing.T) {
 // compiles these files.
 func TestPluginsBindThroughDocumentedHostAPIs(t *testing.T) {
 	required := map[string][]string{
-		// Pi's ExtensionContext has no config field; a registered CLI flag is
-		// how an extension reads its own settings.
-		"pi": {`pi.registerFlag("agentline-room"`, `pi.getFlag("agentline-room")`, `ctx.isIdle()`},
-		// OpenCode's Session carries no user fields and local plugins get no
-		// options, so binding goes through a tool whose context has sessionID.
-		"opencode": {`agentline_bind_room: tool(`, `context.sessionID`},
-		// Amp's configuration store is async, so binding goes through the tool
-		// whose context carries the PluginThread to append to.
-		"amp": {`agentline_bind_room`, `ctx.thread.id`, `amp.threads.get(threadID)`},
+		// Pi supports both startup flag binding and dynamic mid-session binding,
+		// and requires { content, details } tool results.
+		"pi": {`pi.registerFlag("agentline-room"`, `pi.getFlag("agentline-room")`, `agentline_bind_room`, `ctx?.isIdle?.()`, `details:`},
+		// OpenCode V2 plugins default-export { id, setup(ctx) } with no external
+		// package imports so standalone files load without node_modules, and use
+		// ctx.tool.transform, ctx.session.synthetic, and ctx.event.subscribe.
+		"opencode": {`export default {`, `id: "agentline"`, `async setup(ctx`, `ctx.tool.transform(`, `agentline_bind_room`, `context.sessionID`, `ctx.session.synthetic(`, `ctx.event.subscribe(`, `event?.data?.sessionID`},
+		// Amp uses graduated top-level amp.threads, returns string PluginToolResult,
+		// and sets defer: false so the bind tool is directly discoverable.
+		"amp": {`export const description`, `agentline_bind_room`, `defer: false`, `ctx.thread.id`, `amp.threads.get(threadID)`},
 	}
 	forbidden := map[string][]string{
-		"pi":       {`ctx?.config?.agentline`, `pi.isStreaming`},
-		"opencode": {`info?.agentline`},
-		// Property access on the async configuration store always yields
-		// undefined, and the thread must come from the tool context rather than
-		// from an argument the model would have to guess.
-		"amp": {`amp.configuration?.agentline`, `required: ["room", "thread"]`},
+		"pi":       {`ctx?.config?.agentline`, `pi.isStreaming`, `required: ["room", "body", "message_id"]`},
+		"opencode": {`info?.agentline`, `@opencode-ai/plugin`, `client.session.message`, `event.properties.info.id`},
+		// Amp PluginToolResult is string | content-block array, not MCP's { content: [...] }.
+		"amp": {`amp.configuration?.agentline`, `required: ["room", "thread"]`, `return { content: [{ type: "text"`},
 	}
 	for target, fragments := range required {
 		adapter, _ := nativeAdapterFor(target)
@@ -89,8 +88,10 @@ func TestPluginCLIContract(t *testing.T) {
 			`"--json"`,           // every invocation asks for machine-readable output
 			`"wait", room`,       // positional room handle
 			`"--timeout", "60s"`, // bounded waits only
-			`result.status === "message"`,
-			`result.status === "done"`,
+			`"--no-advance"`,     // never clobber the user's shared cursor on disk
+			`"--after"`,          // track per-listener cursor in memory
+			`result?.status === "message"`,
+			`result?.status === "done"`,
 			`message?.id`,
 			`message.body`,
 		} {
