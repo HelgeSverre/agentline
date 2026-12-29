@@ -402,6 +402,74 @@ func TestUsageErrorsSuggestHelp(t *testing.T) {
 	}
 }
 
+func TestSendDoesNotSkipUnreadPeerMessageAndNoAdvancePreservesCursor(t *testing.T) {
+	db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "relay.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(relay.NewHandler(db, relay.Config{}, time.Now))
+	defer server.Close()
+	rootA, rootB := t.TempDir(), t.TempDir()
+
+	code, out, stderr := run(t, rootA, "--json", "create", "--server", server.URL, "--name", "alice", "--room-name", "team")
+	if code != 0 {
+		t.Fatalf("create: %s", stderr)
+	}
+	var created map[string]any
+	json.Unmarshal([]byte(out), &created)
+	if code, _, stderr := run(t, rootB, "join", created["invite_url"].(string), "--name", "bob"); code != 0 {
+		t.Fatalf("join: %s", stderr)
+	}
+
+	// Bob sends seq 1 while Alice's cursor is still 0.
+	if code, _, stderr := run(t, rootB, "send", "team", "from bob first"); code != 0 {
+		t.Fatalf("bob send: %s", stderr)
+	}
+	// Alice sends seq 2 before reading Bob's seq 1.
+	if code, _, stderr := run(t, rootA, "send", "team", "from alice second"); code != 0 {
+		t.Fatalf("alice send: %s", stderr)
+	}
+	aliceCred, err := (localconfig.Store{Root: rootA}).LoadRoom("team")
+	if err != nil || aliceCred.Cursor != 0 {
+		t.Fatalf("alice cursor skipped bob's unread message: cursor=%d err=%v", aliceCred.Cursor, err)
+	}
+
+	// wait --no-advance returns Bob's message without advancing Alice's saved cursor.
+	code, out, stderr = run(t, rootA, "--json", "wait", "team", "--timeout", "1s", "--no-advance")
+	if code != 0 || !strings.Contains(out, "from bob first") {
+		t.Fatalf("wait --no-advance: code=%d out=%s err=%s", code, out, stderr)
+	}
+	aliceCred, _ = (localconfig.Store{Root: rootA}).LoadRoom("team")
+	if aliceCred.Cursor != 0 {
+		t.Fatalf("wait --no-advance mutated saved cursor to %d", aliceCred.Cursor)
+	}
+
+	// read --no-advance also preserves cursor.
+	code, out, stderr = run(t, rootA, "read", "team", "--no-advance")
+	if code != 0 || !strings.Contains(out, "from bob first") {
+		t.Fatalf("read --no-advance: code=%d out=%s err=%s", code, out, stderr)
+	}
+	aliceCred, _ = (localconfig.Store{Root: rootA}).LoadRoom("team")
+	if aliceCred.Cursor != 0 {
+		t.Fatalf("read --no-advance mutated saved cursor to %d", aliceCred.Cursor)
+	}
+
+	// status human output includes participant names and IDs.
+	code, out, stderr = run(t, rootA, "status", "team")
+	if code != 0 || !strings.Contains(out, "alice (") || !strings.Contains(out, "bob (") {
+		t.Fatalf("status output missing participants: code=%d out=%q err=%q", code, out, stderr)
+	}
+
+	// done event renders legibly in human read output.
+	if code, _, stderr := run(t, rootB, "done", "team"); code != 0 {
+		t.Fatalf("done: %s", stderr)
+	}
+	code, out, stderr = run(t, rootA, "read", "team")
+	if code != 0 || !strings.Contains(out, "bob ended the room") {
+		t.Fatalf("read done output: code=%d out=%q err=%q", code, out, stderr)
+	}
+}
+
 func run(t *testing.T, root string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, stderr bytes.Buffer

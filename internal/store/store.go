@@ -13,7 +13,6 @@ var (
 	ErrRoomExpired    = errors.New("room expired")
 	ErrRoomClosed     = errors.New("room closed")
 	ErrInviteInvalid  = errors.New("invite invalid")
-	ErrInviteClaimed  = errors.New("invite already claimed")
 	ErrRoomFull       = errors.New("room full")
 	ErrUnauthorized   = errors.New("unauthorized")
 	ErrInspectInvalid = errors.New("inspect capability invalid")

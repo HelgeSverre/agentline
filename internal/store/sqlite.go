@@ -29,6 +29,11 @@ func OpenSQLite(path string, now func() time.Time) (Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
+	// Each connection opened to SQLite ":memory:" (or "") creates an isolated
+	// empty database unless the pool is pinned to a single connection.
+	if path == ":memory:" || path == "" {
+		db.SetMaxOpenConns(1)
+	}
 	s := &sqliteStore{db: db, now: now}
 	if err := migrate(context.Background(), db, schemaVersions); err != nil {
 		db.Close()

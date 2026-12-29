@@ -103,7 +103,38 @@ func (s Store) AdvanceCursor(roomID string, sequence int64) error {
 	})
 }
 
+// AdvanceCursorIfContiguous persists sequence only when it directly follows
+// the stored cursor (sequence == cursor + 1). Use this for self-authored writes
+// so sending a message or ending a room never skips unread peer events that
+// received an earlier sequence number.
+func (s Store) AdvanceCursorIfContiguous(roomID string, sequence int64) error {
+	if !validRoomID(roomID) {
+		return fmt.Errorf("invalid room ID %q", roomID)
+	}
+	root, err := s.root()
+	if err != nil {
+		return err
+	}
+	return s.withExistingRoomLock(root, roomID, func(path string) error {
+		var room model.RoomCredential
+		if err := readJSON(path, &room); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return ErrRoomNotFound
+			}
+			return err
+		}
+		if sequence != room.Cursor+1 {
+			return nil
+		}
+		room.Cursor = sequence
+		return writeExistingJSON(path, room)
+	})
+}
+
 func (s Store) LoadRoom(handle string) (model.RoomCredential, error) {
+	if handle == "" {
+		handle = strings.TrimSpace(os.Getenv("AGENTLINE_ROOM"))
+	}
 	rooms, err := s.ListRooms()
 	if err != nil {
 		return model.RoomCredential{}, err

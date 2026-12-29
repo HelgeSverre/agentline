@@ -175,7 +175,13 @@ func (s service) send(ctx context.Context, _ *mcp.CallToolRequest, in sendInput)
 	// request with that same key, so the relay collapses a lost response into
 	// the original message without the model having to manage identifiers.
 	message, err := client.New(credential.ServerURL, credential.Token, s.deps.HTTP).Send(ctx, credential.RoomID, in.MessageID, in.Body, in.ReplyTo, in.To)
-	return &mcp.CallToolResult{}, message, relayError(err)
+	if err != nil {
+		return &mcp.CallToolResult{}, message, relayError(err)
+	}
+	if err := s.deps.Config.AdvanceCursorIfContiguous(credential.RoomID, message.Sequence); err != nil {
+		return nil, model.Message{}, err
+	}
+	return &mcp.CallToolResult{}, message, nil
 }
 
 func (s service) read(ctx context.Context, _ *mcp.CallToolRequest, in readInput) (*mcp.CallToolResult, readOutput, error) {
@@ -241,7 +247,7 @@ func (s service) done(ctx context.Context, _ *mcp.CallToolRequest, in doneInput)
 	if err != nil {
 		return &mcp.CallToolResult{}, message, relayError(err)
 	}
-	if err := s.deps.Config.AdvanceCursor(credential.RoomID, message.Sequence); err != nil {
+	if err := s.deps.Config.AdvanceCursorIfContiguous(credential.RoomID, message.Sequence); err != nil {
 		return nil, model.Message{}, err
 	}
 	return &mcp.CallToolResult{}, message, nil

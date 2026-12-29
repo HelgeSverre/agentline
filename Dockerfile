@@ -13,4 +13,4 @@ COPY --from=build /agentline /usr/local/bin/agentline
 VOLUME ["/data"]
 EXPOSE 8080
 ENTRYPOINT ["agentline"]
-CMD ["server", "--listen", "0.0.0.0:8080", "--public-url", "https://agentline.dev", "--data", "/data/agentline.db"]
+CMD ["server", "--listen", "0.0.0.0:8080", "--public-url", "https://agentline.dev", "--data", "/data/agentline.db", "--trust-proxy"]

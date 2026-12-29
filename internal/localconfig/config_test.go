@@ -272,6 +272,43 @@ func TestAdvanceCursorKeepsMaximumAcrossIndependentStores(t *testing.T) {
 	}
 }
 
+func TestAdvanceCursorIfContiguousDoesNotSkipUnreadGaps(t *testing.T) {
+	store := Store{Root: t.TempDir()}
+	if err := store.SaveRoom(model.RoomCredential{RoomID: "room", RoomName: "team", Token: "secret", Cursor: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// Sequence 3 leaves sequence 2 unread, so cursor must stay at 1.
+	if err := store.AdvanceCursorIfContiguous("room", 3); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.LoadRoom("room")
+	if err != nil || got.Cursor != 1 {
+		t.Fatalf("cursor jumped across unread gap: got=%d err=%v", got.Cursor, err)
+	}
+	// Sequence 2 directly follows cursor 1, so it advances cleanly.
+	if err := store.AdvanceCursorIfContiguous("room", 2); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.LoadRoom("room")
+	if err != nil || got.Cursor != 2 {
+		t.Fatalf("contiguous cursor did not advance: got=%d err=%v", got.Cursor, err)
+	}
+}
+
+func TestLoadRoomHonorsAgentlineRoomEnvVar(t *testing.T) {
+	store := Store{Root: t.TempDir()}
+	for _, room := range []model.RoomCredential{{RoomID: "r1", RoomName: "alpha"}, {RoomID: "r2", RoomName: "beta"}} {
+		if err := store.SaveRoom(room); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AGENTLINE_ROOM", "beta")
+	got, err := store.LoadRoom("")
+	if err != nil || got.RoomID != "r2" {
+		t.Fatalf("AGENTLINE_ROOM resolution = %#v, %v", got, err)
+	}
+}
+
 func assertMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()
 	info, err := os.Stat(path)

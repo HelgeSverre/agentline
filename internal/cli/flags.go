@@ -47,8 +47,9 @@ type sendOpts struct {
 }
 
 type readWaitOpts struct {
-	after   int64
-	timeout time.Duration
+	after     int64
+	timeout   time.Duration
+	noAdvance bool
 }
 
 type doneOpts struct {
@@ -64,6 +65,11 @@ type serverOpts struct {
 	publicURL     string
 	data          string
 	localInstance string
+	trustProxy    bool
+	maxTTL        durationValue
+	messageBytes  int64
+	createPerHour int
+	sendPerMinute int
 }
 
 type setupOpts struct {

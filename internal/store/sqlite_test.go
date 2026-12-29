@@ -863,6 +863,37 @@ func TestLazyExpiryAndDeleteExpired(t *testing.T) {
 	}
 }
 
+func TestOpenSQLiteMemorySharesSingleDatabaseAcrossGoroutines(t *testing.T) {
+	s, err := OpenSQLite(":memory:", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := range 8 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if i%2 == 0 {
+				_, err := s.CreateRoom(context.Background(), CreateRoomParams{Name: "room", CreatorName: "alice", TTL: time.Hour})
+				errs <- err
+				return
+			}
+			_, err := s.DeleteExpired(context.Background(), time.Now())
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent :memory: operation failed: %v", err)
+		}
+	}
+}
+
 func fmtInt(n int) string {
 	const digits = "0123456789"
 	if n == 0 {

@@ -158,7 +158,7 @@ func (a *app) send(o *sendOpts, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.deps.Config.AdvanceCursor(credential.RoomID, message.Sequence); err != nil {
+	if err := a.deps.Config.AdvanceCursorIfContiguous(credential.RoomID, message.Sequence); err != nil {
 		return err
 	}
 	if a.json {
@@ -180,6 +180,7 @@ func (a *app) newReadCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().Int64Var(&o.after, "after", -1, "sequence cursor; defaults to the saved cursor")
+	cmd.Flags().BoolVar(&o.noAdvance, "no-advance", false, "do not update the saved room cursor")
 	return cmd
 }
 
@@ -196,14 +197,23 @@ func (a *app) read(o *readWaitOpts, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.advance(credential, result.Messages, result.Cursor); err != nil {
-		return err
+	if !o.noAdvance {
+		if err := a.advance(credential, result.Messages, result.Cursor); err != nil {
+			return err
+		}
 	}
 	if a.json {
 		return a.printJSON(result)
 	}
 	for _, m := range result.Messages {
-		fmt.Fprintf(a.out, "%d %s: %s\n", m.Sequence, m.SenderName, m.Body)
+		switch {
+		case m.Kind == "done":
+			fmt.Fprintf(a.out, "%d %s ended the room\n", m.Sequence, m.SenderName)
+		case m.To != "":
+			fmt.Fprintf(a.out, "%d %s -> %s: %s\n", m.Sequence, m.SenderName, m.To, m.Body)
+		default:
+			fmt.Fprintf(a.out, "%d %s: %s\n", m.Sequence, m.SenderName, m.Body)
+		}
 	}
 	return nil
 }
@@ -221,6 +231,7 @@ func (a *app) newWaitCommand() *cobra.Command {
 	}
 	cmd.Flags().Int64Var(&o.after, "after", -1, "sequence cursor; defaults to the saved cursor")
 	cmd.Flags().DurationVar(&o.timeout, "timeout", 60*time.Second, "maximum wait before returning timeout")
+	cmd.Flags().BoolVar(&o.noAdvance, "no-advance", false, "do not update the saved room cursor")
 	return cmd
 }
 
@@ -237,15 +248,17 @@ func (a *app) wait(o *readWaitOpts, args []string) error {
 	if err != nil {
 		return err
 	}
-	sequence := credential.Cursor
-	if result.Message != nil && result.Message.Sequence > credential.Cursor {
-		sequence = result.Message.Sequence
-	} else if result.Message == nil && result.Sequence > credential.Cursor {
-		sequence = result.Sequence
-	}
-	if sequence > credential.Cursor {
-		if err := a.deps.Config.AdvanceCursor(credential.RoomID, sequence); err != nil {
-			return err
+	if !o.noAdvance {
+		sequence := credential.Cursor
+		if result.Message != nil && result.Message.Sequence > credential.Cursor {
+			sequence = result.Message.Sequence
+		} else if result.Message == nil && result.Sequence > credential.Cursor {
+			sequence = result.Sequence
+		}
+		if sequence > credential.Cursor {
+			if err := a.deps.Config.AdvanceCursor(credential.RoomID, sequence); err != nil {
+				return err
+			}
 		}
 	}
 	if a.json {
@@ -286,7 +299,7 @@ func (a *app) done(o *doneOpts, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.deps.Config.AdvanceCursor(credential.RoomID, message.Sequence); err != nil {
+	if err := a.deps.Config.AdvanceCursorIfContiguous(credential.RoomID, message.Sequence); err != nil {
 		return err
 	}
 	if a.json {
@@ -322,6 +335,14 @@ func (a *app) status(args []string) error {
 		return a.printJSON(room)
 	}
 	fmt.Fprintf(a.out, "Room: %s\nStatus: %s\nExpires: %s\n", room.Name, room.Status, room.ExpiresAt.Format(time.RFC3339))
+	if room.MaxParticipants != nil {
+		fmt.Fprintf(a.out, "Participants: %d/%d\n", len(room.Participants), *room.MaxParticipants)
+	} else if len(room.Participants) > 0 {
+		fmt.Fprintf(a.out, "Participants: %d\n", len(room.Participants))
+	}
+	for _, participant := range room.Participants {
+		fmt.Fprintf(a.out, "  - %s (%s)\n", participant.Name, participant.ID)
+	}
 	return nil
 }
 
@@ -400,7 +421,7 @@ func (a *app) newChannelCommand() *cobra.Command {
 }
 
 func (a *app) newServerCommand() *cobra.Command {
-	o := &serverOpts{}
+	o := &serverOpts{maxTTL: durationValue(7 * 24 * time.Hour)}
 	cmd := &cobra.Command{
 		Use:   "server",
 		Short: "run the relay server",
@@ -414,6 +435,11 @@ func (a *app) newServerCommand() *cobra.Command {
 	cmd.Flags().StringVar(&o.publicURL, "public-url", "http://localhost:8080", "external URL for invites and join links")
 	cmd.Flags().StringVar(&o.data, "data", "agentline.db", "SQLite database path")
 	cmd.Flags().StringVar(&o.localInstance, "local-instance", "", "internal flag for the managed loopback relay")
+	cmd.Flags().BoolVar(&o.trustProxy, "trust-proxy", false, "trust Fly-Client-IP / X-Forwarded-For from a reverse proxy for rate limiting")
+	cmd.Flags().Var(&o.maxTTL, "max-ttl", "maximum allowed room lifetime (default 7d)")
+	cmd.Flags().Int64Var(&o.messageBytes, "max-message-bytes", 0, "maximum message body size in bytes (default 65536)")
+	cmd.Flags().IntVar(&o.createPerHour, "create-per-hour", 0, "maximum room creations per IP per hour (default 20)")
+	cmd.Flags().IntVar(&o.sendPerMinute, "send-per-minute", 0, "maximum sends per IP per minute (default 120)")
 	return cmd
 }
 
@@ -447,7 +473,14 @@ func (a *app) server(o *serverOpts, publicURLExplicit bool) error {
 	} else {
 		fmt.Fprintln(a.out, "Listening on", listener.Addr())
 	}
-	handler := relay.NewHandler(db, relay.Config{PublicURL: strings.TrimRight(o.publicURL, "/")}, nil)
+	handler := relay.NewHandler(db, relay.Config{
+		PublicURL:     strings.TrimRight(o.publicURL, "/"),
+		MaxTTL:        time.Duration(o.maxTTL),
+		MessageBytes:  o.messageBytes,
+		CreatePerHour: o.createPerHour,
+		SendPerMinute: o.sendPerMinute,
+		TrustProxy:    o.trustProxy,
+	}, nil)
 	serveCtx := a.ctx
 	if o.localInstance != "" {
 		var cancel context.CancelFunc
