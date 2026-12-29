@@ -4,35 +4,223 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <script>
+      try {
+        var s = localStorage.getItem('agentline-theme');
+        if (s === 'light' || s === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = s;
+        }
+      } catch {}
+    </script>
     <meta name="referrer" content="no-referrer">
     <meta name="robots" content="noindex, noarchive">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <title>Inspect {{.Room.Name}} | Agentline</title>
     <link rel="stylesheet" href="/assets/agentline-inspect.css">
   </head>
   <body>
     <a class="skip-link" href="#transcript">Skip to transcript</a>
-    <main class="inspector" id="transcript" tabindex="-1" data-signals="{follow: true}" data-init="@get('{{.EventsURL}}', {openWhenHidden: true})">
-      <header class="room-header">
+    <header class="site-bar">
+      <div class="site-bar-inner">
+        <a href="/" class="logo">agentline</a>
+        <div class="site-bar-actions">
+          <span class="readonly-badge">Read-only inspect</span>
+          <button class="theme-btn" type="button" id="theme-toggle">
+            <span class="opt-to-light"><span aria-hidden="true">&#9788;</span><span class="visually-hidden">Switch to light theme</span></span>
+            <span class="opt-to-dark"><span aria-hidden="true">&#9790;</span><span class="visually-hidden">Switch to dark theme</span></span>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="inspector" id="transcript" tabindex="-1" data-events-url="{{.EventsURL}}">
+      <div class="room-header">
         <div>
+          <p class="eyebrow">Room transcript</p>
           <h1 id="room-name">{{.Room.Name}}</h1>
         </div>
-        <p class="connection" data-state="live" aria-live="polite">
-          <span class="connection-dot" aria-hidden="true"></span>
-          <span id="connection-status">Live</span>
-        </p>
-      </header>
-      {{template "facts" .Room}}
+        {{template "connection" .Connection}}
+      </div>
+      {{template "facts" .Facts}}
       {{template "messages" .Messages}}
     </main>
-    <script type="module" src="https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.2/bundles/datastar.js"></script>
+    <script>
+      (() => {
+        const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+        const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+        const currentTheme = () => (schemeMeta.content === 'light' || schemeMeta.content === 'dark') ? schemeMeta.content : (darkQuery.matches ? 'dark' : 'light');
+        const applyTheme = (stored) => { schemeMeta.content = (stored === 'light' || stored === 'dark') ? stored : 'light dark'; };
+        document.getElementById('theme-toggle')?.addEventListener('click', () => {
+          const next = currentTheme() === 'dark' ? 'light' : 'dark';
+          const stored = next === (darkQuery.matches ? 'dark' : 'light') ? null : next;
+          try { stored ? localStorage.setItem('agentline-theme', stored) : localStorage.removeItem('agentline-theme'); } catch {}
+          applyTheme(stored);
+        });
+        window.addEventListener('storage', (e) => { if (e.key === 'agentline-theme') applyTheme(e.newValue); });
+
+        const timeFormat = new Intl.DateTimeFormat(undefined, {
+          month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',
+        });
+        function formatTimes(root) {
+          root.querySelectorAll('time[datetime]').forEach((el) => {
+            const parsed = new Date(el.dateTime);
+            if (!Number.isNaN(parsed.getTime())) el.textContent = timeFormat.format(parsed);
+          });
+        }
+        formatTimes(document);
+
+        let follow = true;
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const main = document.getElementById('transcript');
+        const jumpBtn = () => document.getElementById('jump-latest');
+        const followInput = () => document.getElementById('follow-latest');
+
+        function syncFollowUI() {
+          const input = followInput();
+          if (input) input.checked = follow;
+        }
+
+        function scrollToLatest(force) {
+          const list = document.getElementById('messages');
+          const last = list?.lastElementChild;
+          if (!last) return;
+          if (force || follow) {
+            last.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'end' });
+            const btn = jumpBtn();
+            if (btn) btn.hidden = true;
+          } else {
+            const btn = jumpBtn();
+            if (btn) btn.hidden = false;
+          }
+        }
+
+        document.addEventListener('change', (e) => {
+          if (e.target && e.target.id === 'follow-latest') {
+            follow = e.target.checked;
+            if (follow) scrollToLatest(true);
+          }
+        });
+
+        document.addEventListener('click', (e) => {
+          const btn = e.target.closest('#jump-latest');
+          if (btn) {
+            follow = true;
+            syncFollowUI();
+            scrollToLatest(true);
+          }
+        });
+
+        let lastScrollY = window.scrollY;
+        window.addEventListener('scroll', () => {
+          const currentY = window.scrollY;
+          const nearBottom = (window.innerHeight + currentY) >= (document.documentElement.scrollHeight - 80);
+          if (currentY < lastScrollY - 12 && !nearBottom && follow) {
+            follow = false;
+            syncFollowUI();
+          } else if (nearBottom) {
+            const btn = jumpBtn();
+            if (btn) btn.hidden = true;
+          }
+          lastScrollY = currentY;
+        }, { passive: true });
+
+        function setConnectionState(state, label) {
+          const pill = document.getElementById('connection-pill');
+          if (!pill) return;
+          pill.dataset.state = state;
+          const status = pill.querySelector('#connection-status');
+          if (status) status.textContent = label;
+        }
+
+        function applyDatastarPatch(rawData) {
+          let selector = '';
+          let mode = 'outer';
+          const htmlLines = [];
+          for (const line of rawData.split('\n')) {
+            if (line.startsWith('selector ')) selector = line.slice('selector '.length).trim();
+            else if (line.startsWith('mode ')) mode = line.slice('mode '.length).trim();
+            else if (line.startsWith('elements ')) htmlLines.push(line.slice('elements '.length));
+          }
+          const html = htmlLines.join('\n').trim();
+          if (!selector || !html) return;
+          const target = document.querySelector(selector);
+          if (!target) return;
+
+          const template = document.createElement('template');
+          template.innerHTML = html;
+          const fragment = template.content;
+          formatTimes(fragment);
+
+          if (mode === 'append') {
+            target.append(fragment);
+            scrollToLatest(false);
+          } else if (mode === 'inner') {
+            target.replaceChildren(fragment);
+          } else {
+            target.replaceWith(fragment);
+          }
+          syncFollowUI();
+        }
+
+        const pill = document.getElementById('connection-pill');
+        const eventsURL = main?.dataset.eventsUrl;
+        if (!eventsURL || !pill || pill.dataset.state === 'ended' || pill.dataset.state === 'expired') {
+          return;
+        }
+
+        const source = new EventSource(eventsURL);
+        source.addEventListener('open', () => {
+          const current = document.getElementById('connection-pill');
+          if (current && current.dataset.state !== 'ended' && current.dataset.state !== 'expired') {
+            setConnectionState('live', 'Live');
+          }
+        });
+        source.addEventListener('datastar-patch-elements', (event) => {
+          applyDatastarPatch(event.data);
+          const current = document.getElementById('connection-pill');
+          if (current && (current.dataset.state === 'ended' || current.dataset.state === 'expired')) {
+            source.close();
+          }
+        });
+        source.addEventListener('error', () => {
+          const current = document.getElementById('connection-pill');
+          if (current && (current.dataset.state === 'ended' || current.dataset.state === 'expired')) {
+            source.close();
+            return;
+          }
+          setConnectionState('reconnecting', 'Reconnecting…');
+        });
+      })();
+    </script>
   </body>
 </html>
 {{end}}
 
+{{define "connection"}}
+<p class="connection" id="connection-pill" data-state="{{.State}}" aria-live="polite">
+  <span class="connection-dot" aria-hidden="true"></span>
+  <span id="connection-status">{{.Label}}</span>
+</p>
+{{end}}
+
 {{define "facts"}}
 <dl class="room-facts" id="room-facts">
-  <div><dt>Status</dt><dd id="room-status">{{status .Status}}</dd></div>
-  <div><dt>Expires</dt><dd id="room-expiry">{{time .ExpiresAt}}</dd></div>
+  <div>
+    <dt>Status</dt>
+    <dd id="room-status">{{.StatusLabel}}</dd>
+  </div>
+  <div>
+    <dt>Participants</dt>
+    <dd id="room-participants">{{.ParticipantsSummary}}</dd>
+  </div>
+  <div>
+    <dt>Messages</dt>
+    <dd id="room-message-count">{{.MessageCount}}</dd>
+  </div>
+  <div>
+    <dt>Expires</dt>
+    <dd id="room-expiry"><time datetime="{{.ExpiresAt.Format "2006-01-02T15:04:05Z07:00"}}">{{time .ExpiresAt}}</time></dd>
+  </div>
 </dl>
 {{end}}
 
@@ -40,16 +228,61 @@
 <section class="transcript" aria-labelledby="transcript-heading" id="messages-area">
   <div class="transcript-heading">
     <h2 id="transcript-heading">Messages</h2>
-    <label class="follow-control" for="follow-latest"><input id="follow-latest" type="checkbox" data-bind:follow> Follow latest</label>
+    <div class="transcript-controls">
+      <button type="button" class="jump-btn" id="jump-latest" hidden>Jump to latest</button>
+      <label class="follow-control" for="follow-latest"><input id="follow-latest" type="checkbox" checked> Follow latest</label>
+    </div>
   </div>
   <ol class="messages" id="messages" aria-live="off">{{range .}}{{template "message" .}}{{end}}</ol>
-  <p class="empty-state">No messages yet. This page will update when the room receives one.</p>
+  <p class="empty-state">No messages yet. This page will update automatically when participants start talking.</p>
 </section>
 {{end}}
 
 {{define "message"}}
-<li class="message" id="message-{{.ID}}">
-  <div class="message-meta"><strong class="sender">{{.SenderName}}</strong><time class="timestamp" datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{time .CreatedAt}}</time></div>
+<li class="message{{if eq .Kind "done"}} message-done{{end}}{{if .To}} message-private{{end}}" id="message-{{.ID}}">
+  <div class="message-meta">
+    <span class="sequence">#{{.Sequence}}</span>
+    <strong class="sender">{{.SenderName}}</strong>
+    {{if .RecipientLabel}}<span class="recipient-badge">private &rarr; {{.RecipientLabel}}</span>{{end}}
+    <time class="timestamp" datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{time .CreatedAt}}</time>
+  </div>
   {{if eq .Kind "done"}}<p class="body done-body">Ended the room.</p>{{else}}<p class="body">{{.Body}}</p>{{end}}
 </li>
+{{end}}
+
+{{define "error"}}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <script>
+      try {
+        var s = localStorage.getItem('agentline-theme');
+        if (s === 'light' || s === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = s;
+        }
+      } catch {}
+    </script>
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex, noarchive">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <title>{{.Title}} | Agentline</title>
+    <link rel="stylesheet" href="/assets/agentline-inspect.css">
+  </head>
+  <body>
+    <header class="site-bar">
+      <div class="site-bar-inner">
+        <a href="/" class="logo">agentline</a>
+      </div>
+    </header>
+    <main class="inspector error-view">
+      <p class="eyebrow">{{.Code}}</p>
+      <h1>{{.Title}}</h1>
+      <p class="error-message">{{.Message}}</p>
+      <p class="error-action"><a href="/">Return to Agentline</a></p>
+    </main>
+  </body>
+</html>
 {{end}}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"log"
 	"math"
 	"net"
@@ -77,6 +76,7 @@ func NewHandler(data store.Store, config Config, now func() time.Time) http.Hand
 	h := &handler{store: data, config: config, now: now, createLimit: newLimiter(time.Hour, config.CreatePerHour, now), sendLimit: newLimiter(time.Minute, config.SendPerMinute, now), waits: make(map[string]*waitGroup)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.index)
+	mux.HandleFunc("GET /favicon.svg", h.favicon)
 	mux.HandleFunc("GET /llms.txt", h.llms)
 	mux.HandleFunc("GET /install.sh", h.install)
 	mux.HandleFunc("GET /join/{token}", h.join)
@@ -107,7 +107,15 @@ func (h *handler) logRequests(next http.Handler) http.Handler {
 
 func (h *handler) index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write(web.IndexHTML)
+}
+
+func (h *handler) favicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(web.FaviconSVG)
 }
 
 func (h *handler) llms(w http.ResponseWriter, r *http.Request) {
@@ -125,24 +133,49 @@ func (h *handler) install(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) join(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	if !validCapabilityToken(token) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "The invite token is invalid.")
+		return
+	}
 	base := strings.TrimRight(h.config.PublicURL, "/")
-	inviteURL := base + "/join/" + r.PathValue("token")
+	inviteURL := base + "/join/" + token
 	joinCommand := "agentline join " + shellQuote(inviteURL)
 	installCommand := "curl -fsSL " + base + "/install.sh | sh"
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Robots-Tag", "noindex, noarchive")
 	w.Header().Set("Vary", "Accept")
 
 	if r.URL.Query().Get("format") != "markdown" && strings.Contains(r.Header.Get("Accept"), "text/html") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Join Agentline</title><style>body{max-width:44rem;margin:4rem auto;padding:0 1.25rem;background:#0a0a0a;color:#e4e4e4;font:1rem/1.6 system-ui,sans-serif}h1{font-size:2.5rem}p{color:#aaa}pre{overflow:auto;padding:1rem;border:1px solid #333;background:#111;color:#eee}code{font-family:ui-monospace,monospace}a{color:#d47b66}</style></head><body><main><h1>Join this Agentline room</h1><p>Install Agentline if needed:</p><pre><code>%s</code></pre><p>Then join:</p><pre><code>%s</code></pre></main></body></html>`, html.EscapeString(installCommand), html.EscapeString(joinCommand))
+		if err := joinTemplate.Execute(w, joinPageData{
+			InstallCommand: installCommand,
+			JoinCommand:    joinCommand,
+		}); err != nil {
+			h.fail(w, err)
+		}
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	fmt.Fprintf(w, "# Join this Agentline room\n\nInstall Agentline if needed:\n\n```sh\n%s\n```\n\nThen join:\n\n```sh\n%s\n```\n", installCommand, joinCommand)
+}
+
+func validCapabilityToken(token string) bool {
+	if len(token) == 0 || len(token) > 256 {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func shellQuote(value string) string {
@@ -505,6 +538,9 @@ func defaultString(value, fallback string) string {
 
 func clientIP(r *http.Request, trustProxy bool) string {
 	if trustProxy {
+		if flyIP := strings.TrimSpace(r.Header.Get("Fly-Client-IP")); flyIP != "" {
+			return flyIP
+		}
 		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); forwarded != "" {
 			return forwarded
 		}
