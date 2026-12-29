@@ -13,13 +13,35 @@ import (
 )
 
 // TestPluginsAreValidTypeScript parses each rendered plugin with Node's type
-// stripper. It catches syntax breakage and unsubstituted templates, which is
-// otherwise invisible: nothing in the Go build compiles these files.
+// stripper and ESM syntax checker. It catches syntax breakage and unsubstituted
+// templates, which is otherwise invisible: nothing in the Go build compiles
+// these files.
 func TestPluginsAreValidTypeScript(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed; skipping plugin syntax check")
 	}
+	// Node 24's `node --check` validates JavaScript only and rejects TypeScript
+	// syntax directly, so strip types via `node:module` first and syntax-check
+	// the resulting ES module. Fall back to `--experimental-strip-types --check`
+	// on older Node builds without `stripTypeScriptTypes`.
+	const checkScript = `
+const fs = require("node:fs");
+const mod = require("node:module");
+const { execFileSync } = require("node:child_process");
+const file = process.argv[1];
+if (typeof mod.stripTypeScriptTypes === "function") {
+  const stripped = mod.stripTypeScriptTypes(fs.readFileSync(file, "utf8"));
+  execFileSync(process.execPath, ["--input-type=module", "--check"], {
+    input: stripped,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+} else {
+  execFileSync(process.execPath, ["--experimental-strip-types", "--check", file], {
+    stdio: "inherit",
+  });
+}
+`
 	dir := t.TempDir()
 	for _, target := range []string{"amp", "pi", "opencode"} {
 		t.Run(target, func(t *testing.T) {
@@ -27,11 +49,15 @@ func TestPluginsAreValidTypeScript(t *testing.T) {
 			if !ok || adapter.source == "" {
 				t.Fatalf("%s has no plugin source", target)
 			}
+			rendered := renderPlugin(adapter.source, "/usr/local/bin/agentline")
+			if strings.Contains(rendered, "__AGENTLINE_") {
+				t.Fatalf("%s plugin has unsubstituted template placeholder", target)
+			}
 			path := filepath.Join(dir, target+".ts")
-			if err := os.WriteFile(path, []byte(renderPlugin(adapter.source, "/usr/local/bin/agentline")), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte(rendered), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			out, err := exec.Command(node, "--experimental-strip-types", "--check", path).CombinedOutput()
+			out, err := exec.Command(node, "-e", checkScript, path).CombinedOutput()
 			if err != nil {
 				t.Fatalf("%s plugin does not parse: %v\n%s", target, err, out)
 			}
